@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Heart 2.0</title>
+  <title>Ошибка 404</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
     * {
@@ -16,6 +16,8 @@
       height: 100%;
       overflow: hidden;
       background: #050508;
+      color: #e4e4ea;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       -webkit-user-select: none;
       user-select: none;
       touch-action: none;
@@ -25,9 +27,105 @@
       width: 100vw;
       height: 100vh;
     }
+
+    /* Реалистичный экран Ошибки 404 */
+    #error-screen {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      text-align: center;
+      background: #050508;
+      z-index: 10;
+    }
+    .err-code {
+      font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+      font-size: clamp(56px, 16vw, 84px);
+      font-weight: 700;
+      letter-spacing: 2px;
+      color: #f2f2f7;
+      line-height: 1;
+      margin-bottom: 14px;
+    }
+    .err-title {
+      font-size: 19px;
+      font-weight: 600;
+      color: #d0d0da;
+      margin-bottom: 8px;
+    }
+    .err-desc {
+      font-size: 14px;
+      line-height: 1.45;
+      color: #7c7c8c;
+      max-width: 280px;
+      margin-bottom: 28px;
+    }
+    .err-meta {
+      font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+      font-size: 11px;
+      color: #464654;
+      margin-top: 22px;
+      letter-spacing: 0.5px;
+    }
+    #retry-btn {
+      appearance: none;
+      border: 1px solid #2e2e3a;
+      background: #14141b;
+      color: #ececf2;
+      font-size: 15px;
+      font-weight: 500;
+      padding: 12px 30px;
+      border-radius: 10px;
+      cursor: pointer;
+      touch-action: manipulation;
+      transition: background 0.15s ease, transform 0.1s ease, border-color 0.15s ease;
+    }
+    #retry-btn:hover {
+      background: #1c1c26;
+      border-color: #444454;
+    }
+    #retry-btn:active {
+      transform: scale(0.96);
+      background: #232330;
+    }
+
+    /* Эффект сбоя (глитча) сразу после нажатия */
+    #error-screen.glitching .err-code,
+    #error-screen.glitching .err-title {
+      text-shadow: -3px 0 #ff2a55, 3px 0 #40e0ff;
+      animation: glitchShake 0.08s infinite;
+    }
+    #error-screen.glitching {
+      animation: glitchJitter 0.12s infinite;
+    }
+    @keyframes glitchShake {
+      0%   { transform: translate(0, 0) skewX(0deg); }
+      25%  { transform: translate(-4px, 1px) skewX(-6deg); }
+      50%  { transform: translate(4px, -1px) skewX(5deg); }
+      75%  { transform: translate(-2px, 2px) skewX(-3deg); }
+      100% { transform: translate(2px, -2px) skewX(2deg); }
+    }
+    @keyframes glitchJitter {
+      0%   { filter: contrast(1.2); }
+      50%  { filter: contrast(1.7) brightness(1.15); }
+      100% { filter: contrast(1.1); }
+    }
   </style>
 </head>
 <body>
+  <div id="error-screen">
+    <div class="err-code" id="err-code">404</div>
+    <div class="err-title" id="err-title">Страница не найдена</div>
+    <div class="err-desc" id="err-desc">
+      Не удалось загрузить содержимое. Возможно, ссылка устарела или временно недоступна.
+    </div>
+    <button id="retry-btn" type="button">Обновить</button>
+    <div class="err-meta" id="err-meta">ERR_CONTENT_NOT_FOUND</div>
+  </div>
+
   <canvas id="canvas"></canvas>
 
   <script>
@@ -45,7 +143,17 @@
     const canvas = document.getElementById("canvas");
     const ctx = canvas.getContext("2d");
 
+    const errorScreen = document.getElementById("error-screen");
+    const retryBtn = document.getElementById("retry-btn");
+    const errCodeEl = document.getElementById("err-code");
+    const errTitleEl = document.getElementById("err-title");
+    const errDescEl = document.getElementById("err-desc");
+    const errMetaEl = document.getElementById("err-meta");
+
     // Основные настройки таймингов
+    const HTML_GLITCH_MS = 280;    // глитч самой страницы 404 после клика
+    const CANVAS_GLITCH_SEC = 0.48;// глитч-помехи на canvas перед загрузкой
+    const POST_GLITCH_PAUSE = 0.16;// короткая черная пауза перед загрузкой
     const LOAD_DURATION = 2.6;
     const LOAD_HOLD = 0.35;
     const PRE_BIRTH_PAUSE = 0.15;
@@ -59,6 +167,7 @@
 
     const SHADE_CHARS = ".,:-=+*#%@";
     const TEXT_SHADE_CHARS = "+*#%@";
+    const GLITCH_CHARS = "01#$%&@*!?/\\|<>+=~^";
     const SPINNER = ["|", "/", "-", "\\"];
 
     // Палитра от глубокого красного к мягко-розовым оттенкам
@@ -335,7 +444,6 @@
     }
 
     function buildBirthTimeline(keysIter, centerR, centerC, spreadDur, stepPause, easePow) {
-      // Преобразуем итератор в массив один раз, чтобы не терять координаты
       const keyList = Array.from(keysIter);
       const waves = buildBranchingWaves(keyList, centerR, centerC);
       if (waves.length === 0) {
@@ -496,6 +604,50 @@
       tg.onEvent("viewportChanged", resize);
     }
     resize();
+
+    function drawGlitchTransition(progress) {
+      ctx.fillStyle = "#050508";
+      ctx.fillRect(0, 0, viewW, viewH);
+
+      const intensity = Math.max(0, 1 - progress);
+      if (intensity <= 0.02) return;
+
+      // Тонкие горизонтальные полосы цифрового сбоя
+      const stripCount = Math.floor(4 + intensity * 12);
+      for (let i = 0; i < stripCount; i++) {
+        const y = Math.random() * viewH;
+        const h = 1 + Math.random() * (4 * intensity);
+        const w = viewW * (0.2 + Math.random() * 0.8);
+        const x = (Math.random() - 0.1) * viewW;
+        const roll = Math.random();
+        if (roll < 0.25) {
+          ctx.fillStyle = `rgba(245, 72, 112, ${(0.35 * intensity).toFixed(3)})`;
+        } else if (roll < 0.42) {
+          ctx.fillStyle = `rgba(90, 225, 255, ${(0.22 * intensity).toFixed(3)})`;
+        } else {
+          ctx.fillStyle = `rgba(220, 220, 232, ${(0.22 * intensity).toFixed(3)})`;
+        }
+        ctx.fillRect(x, y, w, h);
+      }
+
+      // Рассеянные глитч-символы, которые быстро растворяются
+      const charSize = Math.max(12, Math.min(18, viewW / 28));
+      ctx.font = `700 ${charSize}px ui-monospace, "SF Mono", Menlo, Consolas, monospace`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      const count = Math.floor(intensity * 75);
+      for (let i = 0; i < count; i++) {
+        const ch = GLITCH_CHARS[Math.floor(Math.random() * GLITCH_CHARS.length)];
+        const x = Math.random() * viewW;
+        const y = Math.random() * viewH;
+        const isPink = Math.random() < 0.28;
+        ctx.fillStyle = isPink
+          ? `rgba(245, 72, 112, ${(0.85 * intensity).toFixed(3)})`
+          : `rgba(210, 210, 224, ${(0.75 * intensity).toFixed(3)})`;
+        ctx.fillText(ch, x, y);
+      }
+    }
 
     function drawLoading(progress) {
       ctx.fillStyle = "#050508";
@@ -661,8 +813,10 @@
       }
     }
 
-    // Главный цикл запускается строго на первом видимом кадре
-    const loadEnd = LOAD_DURATION + LOAD_HOLD;
+    // Таймлайн основной анимации после скрытия экрана 404
+    const glitchEnd = CANVAS_GLITCH_SEC;
+    const loadStart = glitchEnd + POST_GLITCH_PAUSE;
+    const loadEnd = loadStart + LOAD_DURATION + LOAD_HOLD;
     const birthStart = loadEnd + PRE_BIRTH_PAUSE;
     const birthEnd = birthStart + heartBirthAnim.totalDur + 0.2;
     let appStart = null;
@@ -671,8 +825,13 @@
       if (appStart === null) appStart = now;
       const elapsed = (now - appStart) / 1000;
 
-      if (elapsed < loadEnd) {
-        drawLoading(Math.min(1, elapsed / LOAD_DURATION));
+      if (elapsed < glitchEnd) {
+        drawGlitchTransition(elapsed / CANVAS_GLITCH_SEC);
+      } else if (elapsed < loadStart) {
+        ctx.fillStyle = "#050508";
+        ctx.fillRect(0, 0, viewW, viewH);
+      } else if (elapsed < loadEnd) {
+        drawLoading(Math.min(1, (elapsed - loadStart) / LOAD_DURATION));
       } else if (elapsed < birthStart) {
         ctx.fillStyle = "#050508";
         ctx.fillRect(0, 0, viewW, viewH);
@@ -695,7 +854,41 @@
       requestAnimationFrame(frame);
     }
 
-    requestAnimationFrame(frame);
+    function scrambleText(len) {
+      let s = "";
+      for (let i = 0; i < len; i++) {
+        s += GLITCH_CHARS[Math.floor(Math.random() * GLITCH_CHARS.length)];
+      }
+      return s;
+    }
+
+    let started = false;
+    retryBtn.addEventListener("click", () => {
+      if (started) return;
+      started = true;
+      retryBtn.disabled = true;
+
+      if (tg && tg.HapticFeedback) {
+        tg.HapticFeedback.impactOccurred("rigid");
+      }
+
+      errorScreen.classList.add("glitching");
+      document.title = "Heart 2.0";
+
+      // Короткий сбой текста на экране 404 (~0.28 сек)
+      const scrambleInterval = setInterval(() => {
+        errCodeEl.textContent = Math.random() < 0.5 ? "4#4" : scrambleText(3);
+        errTitleEl.textContent = scrambleText(14);
+        errDescEl.textContent = scrambleText(24);
+        errMetaEl.textContent = "OVERRIDE // HEART_2.0";
+      }, 55);
+
+      setTimeout(() => {
+        clearInterval(scrambleInterval);
+        errorScreen.style.display = "none";
+        requestAnimationFrame(frame);
+      }, HTML_GLITCH_MS);
+    });
   </script>
 </body>
 </html>
