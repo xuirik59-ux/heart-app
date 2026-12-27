@@ -26,6 +26,46 @@
       display: block;
       width: 100vw;
       height: 100vh;
+      touch-action: none;
+    }
+
+    /* Кнопка управления звуком (появляется после старта музыки) */
+    #sound-btn {
+      position: fixed;
+      top: max(14px, env(safe-area-inset-top));
+      right: 14px;
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(16, 16, 24, 0.65);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      color: #e6e6f0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      z-index: 20;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.45s ease, transform 0.12s ease, border-color 0.2s ease;
+    }
+    #sound-btn.visible {
+      opacity: 0.78;
+      pointer-events: auto;
+    }
+    #sound-btn:active {
+      transform: scale(0.92);
+    }
+    #sound-btn svg {
+      width: 18px;
+      height: 18px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 1.9;
+      stroke-linecap: round;
+      stroke-linejoin: round;
     }
 
     /* Реалистичный экран Ошибки 404 */
@@ -126,9 +166,16 @@
     <div class="err-meta" id="err-meta">ERR_CONTENT_NOT_FOUND</div>
   </div>
 
+  <button id="sound-btn" type="button" aria-label="Звук"></button>
   <canvas id="canvas"></canvas>
 
   <script>
+    // Настройки музыки (файл music.mp3 должен лежать на GitHub рядом с index.html)
+    const MUSIC_FILE = "music.mp3";
+    const MUSIC_START_SEC = 0;      // секунда старта трека (например, 42 — если нужен сразу припев)
+    const MUSIC_VOLUME = 0.75;      // максимальная громкость (от 0.0 до 1.0)
+    const MUSIC_FADE_IN_SEC = 1.8;  // плавное нарастание громкости в секундах
+
     // Инициализация Telegram Mini App
     const tg = window.Telegram && window.Telegram.WebApp;
     if (tg) {
@@ -149,28 +196,178 @@
     const errTitleEl = document.getElementById("err-title");
     const errDescEl = document.getElementById("err-desc");
     const errMetaEl = document.getElementById("err-meta");
+    const soundBtn = document.getElementById("sound-btn");
+
+    // Иконки для кнопки звука
+    const ICON_SOUND_ON =
+      '<svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>' +
+      '<path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>' +
+      '<path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>';
+    const ICON_SOUND_OFF =
+      '<svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>' +
+      '<line x1="23" y1="9" x2="17" y2="15"></line>' +
+      '<line x1="17" y1="9" x2="23" y2="15"></line></svg>';
+
+    // Аудиоплеер
+    const bgMusic = new Audio(MUSIC_FILE);
+    bgMusic.preload = "auto";
+    bgMusic.loop = true;
+    bgMusic.playsInline = true;
+
+    let musicTriggered = false;
+    let musicPlaying = false;
+    let userMuted = false;
+    let musicFadeStart = null;
+
+    function updateSoundButton() {
+      soundBtn.innerHTML = userMuted || !musicPlaying ? ICON_SOUND_OFF : ICON_SOUND_ON;
+    }
+    updateSoundButton();
+
+    bgMusic.addEventListener("loadedmetadata", () => {
+      if (!musicPlaying && MUSIC_START_SEC > 0) {
+        try {
+          bgMusic.currentTime = Math.min(MUSIC_START_SEC, Math.max(0, bgMusic.duration - 0.5));
+        } catch (_) {}
+      }
+    });
+
+    function unlockAudioOnGesture() {
+      // Тихая разблокировка аудиоконтекста на мобильных при клике на "Обновить"
+      bgMusic.muted = true;
+      try { bgMusic.volume = 0.001; } catch (_) {}
+
+      const p = bgMusic.play();
+      if (p && typeof p.then === "function") {
+        p.then(() => {
+          if (!musicTriggered) {
+            bgMusic.pause();
+            if (MUSIC_START_SEC > 0) {
+              try { bgMusic.currentTime = MUSIC_START_SEC; } catch (_) {}
+            } else {
+              try { bgMusic.currentTime = 0; } catch (_) {}
+            }
+            bgMusic.muted = userMuted;
+          } else {
+            startBeatMusic();
+          }
+        }).catch(() => {
+          bgMusic.muted = userMuted;
+        });
+      }
+    }
+
+    function startBeatMusic() {
+      musicTriggered = true;
+      soundBtn.classList.add("visible");
+      if (userMuted || musicPlaying) {
+        updateSoundButton();
+        return;
+      }
+
+      if (bgMusic.paused) {
+        try {
+          if (Math.abs(bgMusic.currentTime - MUSIC_START_SEC) > 0.5) {
+            bgMusic.currentTime = MUSIC_START_SEC;
+          }
+        } catch (_) {}
+      }
+
+      bgMusic.muted = false;
+      try {
+        bgMusic.volume = MUSIC_FADE_IN_SEC > 0 ? 0.01 : MUSIC_VOLUME;
+      } catch (_) {}
+
+      const p = bgMusic.play();
+      if (p && typeof p.then === "function") {
+        p.then(() => {
+          musicPlaying = true;
+          musicFadeStart = performance.now();
+          updateSoundButton();
+        }).catch(() => {
+          musicPlaying = false;
+          updateSoundButton();
+        });
+      } else {
+        musicPlaying = true;
+        musicFadeStart = performance.now();
+        updateSoundButton();
+      }
+    }
+
+    soundBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    soundBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (userMuted || !musicPlaying) {
+        userMuted = false;
+        bgMusic.muted = false;
+        try { bgMusic.volume = MUSIC_VOLUME; } catch (_) {}
+        musicFadeStart = null;
+        const p = bgMusic.play();
+        if (p && typeof p.then === "function") {
+          p.then(() => {
+            musicPlaying = true;
+            updateSoundButton();
+          }).catch(() => {
+            musicPlaying = false;
+            updateSoundButton();
+          });
+        } else {
+          musicPlaying = true;
+          updateSoundButton();
+        }
+      } else {
+        userMuted = true;
+        bgMusic.muted = true;
+        bgMusic.pause();
+        musicPlaying = false;
+        updateSoundButton();
+      }
+    });
+
+    // Автопауза при сворачивании Telegram или блокировке экрана
+    document.addEventListener("visibilitychange", () => {
+      if (!musicTriggered) return;
+      if (document.hidden) {
+        if (!bgMusic.paused) bgMusic.pause();
+      } else if (!userMuted) {
+        const p = bgMusic.play();
+        if (p && typeof p.then === "function") {
+          p.then(() => {
+            musicPlaying = true;
+            updateSoundButton();
+          }).catch(() => {});
+        }
+      }
+    });
 
     // Основные настройки таймингов
-    const HTML_GLITCH_MS = 280;    // глитч самой страницы 404 после клика
-    const CANVAS_GLITCH_SEC = 0.48;// глитч-помехи на canvas перед загрузкой
-    const POST_GLITCH_PAUSE = 0.16;// короткая черная пауза перед загрузкой
-    const LOAD_DURATION = 2.6;
-    const LOAD_HOLD = 0.35;
+    const HTML_GLITCH_MS = 280;     // глитч экрана 404 после нажатия
+    const CANVAS_GLITCH_SEC = 0.48; // глитч-помехи перед загрузкой
+    const POST_GLITCH_PAUSE = 0.16; // пауза перед загрузкой
+    const LOAD_DURATION = 3.5;      // длительность загрузки с логами
+    const LOAD_HOLD = 0.55;         // пауза на 100%
     const PRE_BIRTH_PAUSE = 0.15;
-    const BIRTH_SPREAD_SEC = 7.0;  // разрастание после первых делений (всего ~8.5 сек)
-    const HEARTBEAT_PERIOD = 1.15; // период двойного удара
-    const GRAY_PULSES = 2;         // пульсации в сером цвете
-    const COLOR_FILL_SEC = 1.8;    // заливка сердца градиентом
-    const TEXT_DELAY_SEC = 0.4;    // пауза перед I LOVE YOU
-    const WORD_GAP_SEC = 0.18;     // пауза между словами
-    const TEXT_FILL_SEC = 1.2;     // заливка текста градиентом
+    const BIRTH_SPREAD_SEC = 7.0;   // разрастание сердца (~8.5 сек всего)
+    const HEARTBEAT_PERIOD = 1.15;  // период двойного удара
+    const GRAY_PULSES = 2;          // пульсации в сером цвете
+    const COLOR_FILL_SEC = 1.8;     // заливка сердца градиентом
+    const TEXT_DELAY_SEC = 0.4;     // пауза перед I LOVE YOU
+    const WORD_GAP_SEC = 0.18;      // пауза между словами
+    const TEXT_FILL_SEC = 1.2;      // заливка текста градиентом
 
     const SHADE_CHARS = ".,:-=+*#%@";
     const TEXT_SHADE_CHARS = "+*#%@";
     const GLITCH_CHARS = "01#$%&@*!?/\\|<>+=~^";
     const SPINNER = ["|", "/", "-", "\\"];
 
-    // Палитра от глубокого красного к мягко-розовым оттенкам
+    const SYSTEM_LOGS = [
+      { text: "> Bypassing 404...",       status: "[OK]",    start: 0.03, typeEnd: 0.15, done: 0.23 },
+      { text: "> Checking connection...", status: "[OK]",    start: 0.26, typeEnd: 0.41, done: 0.49 },
+      { text: "> Syncing heartbeat...",   status: "[READY]", start: 0.52, typeEnd: 0.67, done: 0.75 },
+      { text: "> Loading feelings...",    status: "[100%]",  start: 0.78, typeEnd: 0.91, done: 0.98 },
+    ];
+
     const RED_PINK_STOPS = [
       [175, 10, 28],
       [225, 22, 48],
@@ -202,7 +399,6 @@
     const LOVE_ART = makeWordArt("LOVE");
     const YOU_ART = makeWordArt("YOU");
 
-    // Геометрия сцены: I сверху, LOVE слева, сердце в центре, YOU справа
     const HEART_W = 38;
     const HEART_H = 20;
     const H_GAP = 2;
@@ -225,6 +421,8 @@
       heartOy: HEART_OY,
       heartW: HEART_W,
       heartH: HEART_H,
+      heartCenterCol: HEART_OX + (HEART_W - 1) / 2,
+      heartCenterRow: HEART_OY + (HEART_H - 1) / 2,
       iOx: HEART_OX + Math.floor((HEART_W - I_W) / 2),
       iOy: 0,
       loveOx: 0,
@@ -255,6 +453,7 @@
     }
 
     function heartbeat(t) {
+      if (t < 0) return { scale: 0.87, glow: 0, phase: 0 };
       const phase = (t % HEARTBEAT_PERIOD) / HEARTBEAT_PERIOD;
       const lub = 0.11 * Math.exp(-Math.pow((phase - 0.16) / 0.055, 2));
       const dub = 0.075 * Math.exp(-Math.pow((phase - 0.35) / 0.060, 2));
@@ -262,7 +461,12 @@
       return { scale: 0.87 + pulse, glow: pulse * 0.9, phase };
     }
 
-    function computeHeartCells(t, scale, beatGlow, fillProgress) {
+    function heart3DField(x, y, z) {
+      const r2 = x * x + 0.1125 * z * z;
+      return x * x + 2.25 * z * z + y * y - 1.0 - Math.cbrt(r2) * y;
+    }
+
+    function computeHeartCells(t, scale, beatGlow, fillProgress, yaw) {
       const w = LAYOUT.heartW;
       const h = LAYOUT.heartH;
       const ox = LAYOUT.heartOx;
@@ -273,9 +477,12 @@
       const ry = h / 2.55;
       const rx = ry * ASPECT_COMP;
 
-      let lx = -0.50 + 0.30 * Math.sin(t * 1.5);
-      let ly = 0.55 + 0.15 * Math.cos(t * 1.1);
-      let lz = 0.66;
+      const cosY = Math.cos(yaw);
+      const sinY = Math.sin(yaw);
+
+      let lx = -0.48 + 0.28 * Math.sin(t * 1.4);
+      let ly = 0.56 + 0.14 * Math.cos(t * 1.05);
+      let lz = 0.68;
       const lLen = Math.hypot(lx, ly, lz);
       lx /= lLen; ly /= lLen; lz /= lLen;
 
@@ -285,13 +492,14 @@
 
       const shadeMax = SHADE_CHARS.length - 1;
       const fillBand = 0.28;
+      const eps = 0.018;
       const cells = new Map();
 
       for (let row = 0; row < h; row++) {
-        const y = ((cy - row) / ry + 0.12) / scale;
-        const y2 = y * y;
-        const y3 = y2 * y;
-        const yNorm = Math.max(0, Math.min(1, (y + 1.0) / 2.25));
+        const ys = ((cy - row) / ry + 0.12) / scale;
+        if (ys < -1.12 || ys > 1.32) continue;
+
+        const yNorm = Math.max(0, Math.min(1, (ys + 1.0) / 2.25));
 
         let localMix = 0;
         if (fillProgress >= 1) {
@@ -301,49 +509,70 @@
         }
 
         for (let col = 0; col < w; col++) {
-          const x = (col - cx) / (rx * scale);
-          const x2 = x * x;
-          const u = x2 + y2 - 1.0;
-          const f = u * u * u - x2 * y3;
+          const xs = (col - cx) / (rx * scale);
+          if (xs < -1.28 || xs > 1.28) continue;
 
-          if (f < 0) {
-            const d = -f;
-            const u2 = u * u;
-            const fx = 6 * x * u2 - 2 * x * y3;
-            const fy = 6 * y * u2 - 3 * x2 * y2;
+          let zPrev = 0.92;
+          let hitZ = null;
 
-            let nx = 0.35 * fx;
-            let ny = 0.35 * fy;
-            let nz = Math.pow(d, 0.65);
-            const nLen = Math.hypot(nx, ny, nz) || 1;
-            nx /= nLen; ny /= nLen; nz /= nLen;
-
-            const diff = Math.max(0, nx * lx + ny * ly + nz * lz);
-            const spec = Math.pow(Math.max(0, nx * hx + ny * hy + nz * hz), 7);
-            const lum = Math.min(1, 0.22 + 0.68 * diff + 0.45 * spec + beatGlow);
-
-            const ch = SHADE_CHARS[Math.floor(lum * shadeMax)];
-            const gv = Math.round(Math.min(1, 0.22 + 0.66 * lum) * 230);
-
-            let r = gv, g = gv, b = gv;
-            if (localMix > 0) {
-              const shimmer = 0.28 * Math.sin(t * 2.1 + x * 1.15 - y * 1.35 + nz * 0.55);
-              const gradU = Math.max(0, Math.min(1, 0.14 + 0.56 * yNorm + shimmer));
-              const [br, bg, bb] = sampleRedPink(gradU);
-
-              const shade = Math.min(1, 0.28 + 0.72 * lum);
-              const k = Math.min(0.65, spec * 0.6);
-              const cr = br * shade * (1 - k) + 255 * k;
-              const cg = bg * shade * (1 - k) + 224 * k;
-              const cb = bb * shade * (1 - k) + 236 * k;
-
-              r = Math.round(gv + (cr - gv) * localMix);
-              g = Math.round(gv + (cg - gv) * localMix);
-              b = Math.round(gv + (cb - gv) * localMix);
+          for (let zs = 0.80; zs >= -0.82; zs -= 0.115) {
+            const x = xs * cosY - zs * sinY;
+            const z = xs * sinY + zs * cosY;
+            const f = heart3DField(x, ys, z);
+            if (f <= 0) {
+              let a = zPrev, b = zs;
+              for (let it = 0; it < 4; it++) {
+                const m = 0.5 * (a + b);
+                const fm = heart3DField(xs * cosY - m * sinY, ys, xs * sinY + m * cosY);
+                if (fm <= 0) b = m; else a = m;
+              }
+              hitZ = 0.5 * (a + b);
+              break;
             }
-
-            cells.set(keyOf(oy + row, ox + col), { ch, r, g, b });
+            zPrev = zs;
           }
+
+          if (hitZ === null) continue;
+
+          const hx3 = xs * cosY - hitZ * sinY;
+          const hz3 = xs * sinY + hitZ * cosY;
+
+          const gx = heart3DField(hx3 + eps, ys, hz3) - heart3DField(hx3 - eps, ys, hz3);
+          const gy = heart3DField(hx3, ys + eps, hz3) - heart3DField(hx3, ys - eps, hz3);
+          const gz = heart3DField(hx3, ys, hz3 + eps) - heart3DField(hx3, ys, hz3 - eps);
+
+          let nx = gx * cosY + gz * sinY;
+          let ny = gy;
+          let nz = -gx * sinY + gz * cosY;
+          const nLen = Math.hypot(nx, ny, nz) || 1;
+          nx /= nLen; ny /= nLen; nz /= nLen;
+
+          const diff = Math.max(0, nx * lx + ny * ly + nz * lz);
+          const spec = Math.pow(Math.max(0, nx * hx + ny * hy + nz * hz), 7);
+          const rim = Math.pow(Math.max(0, 1 - Math.abs(nz)), 2.2) * 0.18;
+          const lum = Math.min(1, 0.20 + 0.68 * diff + 0.45 * spec + rim + beatGlow);
+
+          const ch = SHADE_CHARS[Math.floor(lum * shadeMax)];
+          const gv = Math.round(Math.min(1, 0.22 + 0.66 * lum) * 232);
+
+          let r = gv, g = gv, b = gv;
+          if (localMix > 0) {
+            const shimmer = 0.28 * Math.sin(t * 2.1 + hx3 * 1.15 - ys * 1.35 + nz * 0.55);
+            const gradU = Math.max(0, Math.min(1, 0.14 + 0.56 * yNorm + shimmer));
+            const [br, bg, bb] = sampleRedPink(gradU);
+
+            const shade = Math.min(1, 0.28 + 0.72 * lum);
+            const k = Math.min(0.65, spec * 0.6);
+            const cr = br * shade * (1 - k) + 255 * k;
+            const cg = bg * shade * (1 - k) + 224 * k;
+            const cb = bb * shade * (1 - k) + 236 * k;
+
+            r = Math.round(gv + (cr - gv) * localMix);
+            g = Math.round(gv + (cg - gv) * localMix);
+            b = Math.round(gv + (cb - gv) * localMix);
+          }
+
+          cells.set(keyOf(oy + row, ox + col), { ch, r, g, b, ox: 0, oy: 0 });
         }
       }
       return cells;
@@ -455,7 +684,6 @@
       let revealed = new Set(waves[0]);
       const first = new Set(waves[0]);
 
-      // 1 символ моргает 3 раза по 45–65 мс
       for (let i = 0; i < 3; i++) {
         curT += 0.065;
         steps.push({ endT: curT, visible: new Set(revealed), spark: new Set(first), hidden: new Set() });
@@ -465,7 +693,6 @@
       curT += stepPause;
       steps.push({ endT: curT, visible: new Set(revealed), spark: new Set(), hidden: new Set() });
 
-      // Первые наглядные деления: +2, +4, +8
       for (let w = 1; w < Math.min(4, waves.length); w++) {
         const wSet = new Set(waves[w]);
         revealed = new Set([...revealed, ...wSet]);
@@ -545,13 +772,12 @@
       return buildBirthTimeline(keys, centerR, centerC, spreadDur, 0.11, 1.25);
     }
 
-    // Предрасчет серого сердца и расписания появления всех элементов
     const baseBeat = heartbeat(0);
-    const initialGrayHeart = computeHeartCells(0, baseBeat.scale, baseBeat.glow, 0);
+    const initialGrayHeart = computeHeartCells(0, baseBeat.scale, baseBeat.glow, 0, 0);
     const heartBirthAnim = buildBirthTimeline(
       initialGrayHeart.keys(),
-      LAYOUT.heartOy + (LAYOUT.heartH - 1) / 2,
-      LAYOUT.heartOx + (LAYOUT.heartW - 1) / 2,
+      LAYOUT.heartCenterRow,
+      LAYOUT.heartCenterCol,
       BIRTH_SPREAD_SEC,
       0.14,
       1.35
@@ -568,6 +794,7 @@
     const loveStart = iStart + iAnim.totalDur + WORD_GAP_SEC;
     const youStart = loveStart + loveAnim.totalDur + WORD_GAP_SEC;
     const textColorStart = youStart + youAnim.totalDur + 0.35;
+    const orbitFadeStart = youStart + youAnim.totalDur;
 
     const wordEntries = [
       { anim: iAnim, startT: iStart },
@@ -575,8 +802,158 @@
       { anim: youAnim, startT: youStart },
     ];
 
-    // Управление размерами canvas под любой экран и Retina DPR
-    let viewW = 0, viewH = 0, cellW = 0, cellH = 0, fontSize = 10, offsetX = 0, offsetY = 0;
+    const ECHO_POINTS = [];
+    const ECHO_COUNT = 44;
+    for (let i = 0; i < ECHO_COUNT; i++) {
+      const a = (i / ECHO_COUNT) * Math.PI * 2;
+      const px = 16 * Math.pow(Math.sin(a), 3) / 16.0;
+      const py = (13 * Math.cos(a) - 5 * Math.cos(2 * a) - 2 * Math.cos(3 * a) - Math.cos(4 * a)) / 14.2;
+      ECHO_POINTS.push({ px, py });
+    }
+    const echoWaves = [];
+    let lastEchoCycle = -1;
+
+    const ORBIT_GLYPHS = ["✦", "♥", "·", "✧", "·", "♥", "✦"];
+    const ORBIT_NODES = ORBIT_GLYPHS.map((ch, idx) => ({
+      ch,
+      baseAngle: (idx / ORBIT_GLYPHS.length) * Math.PI * 2,
+      colorU: 0.35 + 0.6 * (idx / ORBIT_GLYPHS.length),
+      scaleMul: ch === "·" ? 0.95 : 1.15,
+    }));
+
+    const CODE_GLYPHS = ["0", "1", ".", ":"];
+    const SPARK_GLYPHS = ["·", "✦", "*", "•"];
+    const bgParticles = [];
+    const BG_COUNT = 44;
+
+    function initBgParticles() {
+      bgParticles.length = 0;
+      for (let i = 0; i < BG_COUNT; i++) {
+        bgParticles.push({
+          x: Math.random() * (viewW || 400),
+          y: Math.random() * (viewH || 700),
+          speed: 14 + Math.random() * 24,
+          codeCh: CODE_GLYPHS[Math.floor(Math.random() * CODE_GLYPHS.length)],
+          sparkCh: SPARK_GLYPHS[Math.floor(Math.random() * SPARK_GLYPHS.length)],
+          size: 9 + Math.random() * 6,
+          phase: Math.random() * Math.PI * 2,
+          threshold: 0.12 + Math.random() * 0.78,
+          colorU: 0.25 + Math.random() * 0.75,
+        });
+      }
+    }
+
+    const pointer = { x: -9999, y: -9999, active: false, down: false, lastMoveAt: 0 };
+    const physicsOffsets = new Map();
+    let allowPhysics = false;
+
+    function triggerTapImpulse(px, py) {
+      if (!allowPhysics) return;
+      if (tg && tg.HapticFeedback) {
+        tg.HapticFeedback.impactOccurred("light");
+      }
+      const radius = Math.max(64, cellW * 10);
+      const r2Max = radius * radius;
+      for (let row = 0; row < LAYOUT.sceneH; row++) {
+        for (let col = 0; col < LAYOUT.sceneW; col++) {
+          const sx = offsetX + (col + 0.5) * cellW;
+          const sy = offsetY + (row + 0.5) * cellH;
+          const dx = sx - px;
+          const dy = sy - py;
+          const d2 = dx * dx + dy * dy;
+          if (d2 > 0.01 && d2 < r2Max) {
+            const d = Math.sqrt(d2);
+            const strength = (1 - d / radius) * 260;
+            const k = keyOf(row, col);
+            let st = physicsOffsets.get(k);
+            if (!st) {
+              st = { dx: 0, dy: 0, vx: 0, vy: 0 };
+              physicsOffsets.set(k, st);
+            }
+            st.vx += (dx / d) * strength;
+            st.vy += (dy / d) * strength;
+          }
+        }
+      }
+    }
+
+    canvas.addEventListener("pointerdown", (e) => {
+      pointer.x = e.clientX;
+      pointer.y = e.clientY;
+      pointer.active = true;
+      pointer.down = true;
+      pointer.lastMoveAt = performance.now();
+      // Запасной запуск звука по тапу, если браузер всё же не дал отложенный старт
+      if (musicTriggered && !musicPlaying && !userMuted) {
+        startBeatMusic();
+      }
+      triggerTapImpulse(e.clientX, e.clientY);
+    });
+    canvas.addEventListener("pointermove", (e) => {
+      pointer.x = e.clientX;
+      pointer.y = e.clientY;
+      pointer.active = true;
+      pointer.lastMoveAt = performance.now();
+    });
+    window.addEventListener("pointerup", () => {
+      pointer.down = false;
+      pointer.active = false;
+    });
+    window.addEventListener("pointercancel", () => {
+      pointer.down = false;
+      pointer.active = false;
+    });
+
+    function updateMagneticPhysics(cells, dt, nowMs) {
+      const pointerFresh = pointer.active && (pointer.down || nowMs - pointer.lastMoveAt < 220);
+      const radius = Math.max(54, cellW * 8.5);
+      const r2Max = radius * radius;
+
+      if (pointerFresh) {
+        const pushForce = pointer.down ? 780 : 420;
+        for (const k of cells.keys()) {
+          const sx = offsetX + (colOf(k) + 0.5) * cellW;
+          const sy = offsetY + (rowOf(k) + 0.5) * cellH;
+          const dx = sx - pointer.x;
+          const dy = sy - pointer.y;
+          const d2 = dx * dx + dy * dy;
+          if (d2 > 0.01 && d2 < r2Max) {
+            const d = Math.sqrt(d2);
+            const f = (1 - d / radius) * pushForce * dt;
+            let st = physicsOffsets.get(k);
+            if (!st) {
+              st = { dx: 0, dy: 0, vx: 0, vy: 0 };
+              physicsOffsets.set(k, st);
+            }
+            st.vx += (dx / d) * f;
+            st.vy += (dy / d) * f;
+          }
+        }
+      }
+
+      const stiffness = 135;
+      const damping = 11.5;
+      for (const [k, st] of physicsOffsets.entries()) {
+        const ax = -stiffness * st.dx - damping * st.vx;
+        const ay = -stiffness * st.dy - damping * st.vy;
+        st.vx += ax * dt;
+        st.vy += ay * dt;
+        st.dx += st.vx * dt;
+        st.dy += st.vy * dt;
+
+        if (
+          Math.abs(st.dx) < 0.04 &&
+          Math.abs(st.dy) < 0.04 &&
+          Math.abs(st.vx) < 0.04 &&
+          Math.abs(st.vy) < 0.04
+        ) {
+          physicsOffsets.delete(k);
+        }
+      }
+    }
+
+    let viewW = 0, viewH = 0, cellW = 0, cellH = 0, fontSize = 10;
+    let offsetX = 0, offsetY = 0, ecgCenterY = 0, ecgAmp = 18, ecgWidth = 240;
 
     function resize() {
       const dpr = Math.min(window.devicePixelRatio || 1, 3);
@@ -588,15 +965,28 @@
 
       const padX = Math.max(10, viewW * 0.04);
       const padY = Math.max(16, viewH * 0.05);
+      const ecgBandH = Math.max(44, Math.min(76, viewH * 0.11));
+      const ecgGap = Math.max(14, viewH * 0.03);
+
       const maxCellW = (viewW - padX * 2) / LAYOUT.sceneW;
-      const maxCellH = (viewH - padY * 2) / LAYOUT.sceneH;
+      const maxCellH = (viewH - padY * 2 - ecgBandH - ecgGap) / LAYOUT.sceneH;
 
       cellW = Math.min(maxCellW, maxCellH / ASPECT_COMP);
       cellH = cellW * ASPECT_COMP;
       fontSize = cellW / 0.60;
 
-      offsetX = (viewW - LAYOUT.sceneW * cellW) / 2;
-      offsetY = (viewH - LAYOUT.sceneH * cellH) / 2;
+      const scenePxW = LAYOUT.sceneW * cellW;
+      const scenePxH = LAYOUT.sceneH * cellH;
+      const totalH = scenePxH + ecgGap + ecgBandH;
+
+      offsetX = (viewW - scenePxW) / 2;
+      offsetY = (viewH - totalH) / 2;
+
+      ecgCenterY = offsetY + scenePxH + ecgGap + ecgBandH * 0.52;
+      ecgAmp = ecgBandH * 0.44;
+      ecgWidth = Math.min(viewW - padX * 2, Math.max(LAYOUT.heartW * cellW * 1.15, scenePxW * 0.68));
+
+      if (bgParticles.length === 0) initBgParticles();
     }
 
     window.addEventListener("resize", resize);
@@ -612,7 +1002,6 @@
       const intensity = Math.max(0, 1 - progress);
       if (intensity <= 0.02) return;
 
-      // Тонкие горизонтальные полосы цифрового сбоя
       const stripCount = Math.floor(4 + intensity * 12);
       for (let i = 0; i < stripCount; i++) {
         const y = Math.random() * viewH;
@@ -630,7 +1019,6 @@
         ctx.fillRect(x, y, w, h);
       }
 
-      // Рассеянные глитч-символы, которые быстро растворяются
       const charSize = Math.max(12, Math.min(18, viewW / 28));
       ctx.font = `700 ${charSize}px ui-monospace, "SF Mono", Menlo, Consolas, monospace`;
       ctx.textAlign = "center";
@@ -649,7 +1037,7 @@
       }
     }
 
-    function drawLoading(progress) {
+    function drawLoading(progress, nowSec) {
       ctx.fillStyle = "#050508";
       ctx.fillRect(0, 0, viewW, viewH);
 
@@ -661,11 +1049,17 @@
 
       const uiSize = Math.max(12, Math.min(22, viewW / 24));
       const charStep = uiSize * 0.62;
+      const logSize = Math.max(10.5, Math.min(14.5, uiSize * 0.76));
+      const logLineH = logSize * 1.75;
+
+      const totalBlockH = uiSize * 2.4 + logSize * 1.6 + SYSTEM_LOGS.length * logLineH;
+      const topY = (viewH - totalBlockH) / 2;
+
       ctx.font = `700 ${uiSize}px ui-monospace, "SF Mono", Menlo, Consolas, monospace`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
 
-      const titleY = viewH / 2 - uiSize * 1.1;
+      const titleY = topY + uiSize * 0.5;
       const titleStartX = viewW / 2 - ((title.length - 1) * charStep) / 2;
       for (let i = 0; i < title.length; i++) {
         const u = 0.5 + 0.5 * Math.sin(t + i * 0.22);
@@ -678,7 +1072,7 @@
       const filled = Math.floor((barCells * pct) / 100);
       const pctText = ` ${String(pct).padStart(3, " ")}%`;
       const totalChars = barCells + 2 + pctText.length;
-      const barY = viewH / 2 + uiSize * 1.1;
+      const barY = titleY + uiSize * 1.85;
       const barStartX = viewW / 2 - ((totalChars - 1) * charStep) / 2;
 
       ctx.fillStyle = "rgb(85,85,100)";
@@ -704,15 +1098,264 @@
       for (let i = 0; i < pctText.length; i++) {
         ctx.fillText(pctText[i], barStartX + (barCells + 2 + i) * charStep, barY);
       }
+
+      const barLeftEdge = barStartX - charStep * 0.5;
+      const barRightEdge = barStartX + (totalChars - 0.5) * charStep;
+      const logsStartY = barY + uiSize * 1.75;
+      const cursorVisible = Math.floor(nowSec * 5.5) % 2 === 0;
+
+      ctx.font = `500 ${logSize}px ui-monospace, "SF Mono", Menlo, Consolas, monospace`;
+      ctx.textBaseline = "middle";
+
+      for (let idx = 0; idx < SYSTEM_LOGS.length; idx++) {
+        const log = SYSTEM_LOGS[idx];
+        if (progress < log.start) break;
+
+        const y = logsStartY + idx * logLineH;
+        const typeFrac = Math.min(1, (progress - log.start) / Math.max(0.01, log.typeEnd - log.start));
+        const shownChars = Math.max(1, Math.floor(typeFrac * log.text.length));
+        const isDone = progress >= log.done;
+
+        let displayText = log.text.slice(0, shownChars);
+        if (!isDone && cursorVisible) displayText += "_";
+
+        ctx.textAlign = "left";
+        ctx.fillStyle = isDone ? "rgb(142, 142, 158)" : "rgb(228, 228, 238)";
+        ctx.fillText(displayText, barLeftEdge, y);
+
+        if (isDone) {
+          ctx.textAlign = "right";
+          const isFinal = idx === SYSTEM_LOGS.length - 1;
+          const [sr, sg, sb] = isFinal ? sampleRedPink(0.75) : sampleRedPink(0.45);
+          ctx.font = `700 ${logSize}px ui-monospace, "SF Mono", Menlo, Consolas, monospace`;
+          ctx.fillStyle = `rgb(${sr},${sg},${sb})`;
+          ctx.fillText(log.status, barRightEdge, y);
+          ctx.font = `500 ${logSize}px ui-monospace, "SF Mono", Menlo, Consolas, monospace`;
+        }
+      }
     }
 
-    function addTextToCells(cells, t, beatGlow, textFill) {
+    function updateAndDrawBgAtmosphere(dt, t, heartFill, overallAlpha) {
+      if (overallAlpha <= 0.01) return;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      for (const p of bgParticles) {
+        const isSpark = heartFill > p.threshold;
+        const dir = 1.0 - 2.15 * heartFill;
+        p.y += p.speed * dir * dt;
+        if (isSpark) {
+          p.x += Math.sin(t * 1.1 + p.phase) * 9 * dt;
+        }
+
+        if (p.y > viewH + 16) {
+          p.y = -14;
+          p.x = Math.random() * viewW;
+        } else if (p.y < -16) {
+          p.y = viewH + 14;
+          p.x = Math.random() * viewW;
+        }
+        if (p.x < -16) p.x = viewW + 14;
+        if (p.x > viewW + 16) p.x = -14;
+
+        const twinkle = 0.55 + 0.45 * Math.sin(t * (isSpark ? 2.6 : 1.3) + p.phase);
+        const alpha = overallAlpha * (isSpark ? 0.42 : 0.24) * twinkle;
+
+        if (isSpark) {
+          const [r, g, b] = sampleRedPink(p.colorU);
+          ctx.fillStyle = `rgba(${r},${g},${b},${alpha.toFixed(3)})`;
+          ctx.font = `600 ${p.size}px ui-monospace, "SF Mono", Menlo, Consolas, monospace`;
+          ctx.fillText(p.sparkCh, p.x, p.y);
+        } else {
+          ctx.fillStyle = `rgba(145,150,168,${alpha.toFixed(3)})`;
+          ctx.font = `500 ${p.size}px ui-monospace, "SF Mono", Menlo, Consolas, monospace`;
+          ctx.fillText(p.codeCh, p.x, p.y);
+        }
+      }
+    }
+
+    function ecgWaveValue(phase) {
+      const pWave = 0.14 * Math.exp(-Math.pow((phase - 0.06) / 0.025, 2));
+      const qDip  = -0.20 * Math.exp(-Math.pow((phase - 0.115) / 0.011, 2));
+      const rPeak = 1.05 * Math.exp(-Math.pow((phase - 0.15) / 0.013, 2));
+      const sDip  = -0.34 * Math.exp(-Math.pow((phase - 0.185) / 0.013, 2));
+      const tWave = 0.28 * Math.exp(-Math.pow((phase - 0.35) / 0.045, 2));
+      return pWave + qDip + rPeak + sDip + tWave;
+    }
+
+    function drawECG(t, heartFill) {
+      const fadeIn = Math.min(1, t / 0.7);
+      if (fadeIn <= 0.01) return;
+
+      const x0 = (viewW - ecgWidth) / 2;
+      const headFrac = 0.78;
+      const headX = x0 + ecgWidth * headFrac;
+      const samples = 130;
+      const historySpan = HEARTBEAT_PERIOD * 2.15;
+
+      const [cr, cg, cb] = sampleRedPink(0.55);
+      const r = Math.round(165 + (cr - 165) * heartFill);
+      const g = Math.round(170 + (cg - 170) * heartFill);
+      const b = Math.round(182 + (cb - 182) * heartFill);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(headX + 4, ecgCenterY);
+      ctx.lineTo(x0 + ecgWidth, ecgCenterY);
+      ctx.strokeStyle = `rgba(${r},${g},${b},${(0.16 * fadeIn).toFixed(3)})`;
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+
+      const grad = ctx.createLinearGradient(x0, 0, headX, 0);
+      grad.addColorStop(0, `rgba(${r},${g},${b},0)`);
+      grad.addColorStop(0.22, `rgba(${r},${g},${b},${(0.45 * fadeIn).toFixed(3)})`);
+      grad.addColorStop(0.82, `rgba(${r},${g},${b},${(0.88 * fadeIn).toFixed(3)})`);
+      grad.addColorStop(1, `rgba(255,${Math.round(230 - 30 * heartFill)},${Math.round(238 - 10 * heartFill)},${fadeIn.toFixed(3)})`);
+
+      ctx.beginPath();
+      let headY = ecgCenterY;
+      for (let i = 0; i <= samples; i++) {
+        const u = i / samples;
+        const x = x0 + (headX - x0) * u;
+        const sampleT = t - (1 - u) * historySpan;
+        let y = ecgCenterY;
+        if (sampleT >= 0) {
+          const ph = (sampleT % HEARTBEAT_PERIOD) / HEARTBEAT_PERIOD;
+          y = ecgCenterY - ecgWaveValue(ph) * ecgAmp;
+        }
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+        if (i === samples) headY = y;
+      }
+
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 1.7 + 0.4 * heartFill;
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      ctx.shadowColor = `rgba(${r},${g},${b},${(0.65 * fadeIn).toFixed(3)})`;
+      ctx.shadowBlur = 6 + 6 * heartFill;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(headX, headY, 2.3 + 0.7 * heartFill, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(255, 240, 245, ${fadeIn.toFixed(3)})`;
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function updateAndDrawEchoWaves(t, heartFill, yaw) {
+      const cycle = Math.floor(t / HEARTBEAT_PERIOD);
+      const phase = (t % HEARTBEAT_PERIOD) / HEARTBEAT_PERIOD;
+      if (cycle !== lastEchoCycle && phase >= 0.15) {
+        lastEchoCycle = cycle;
+        echoWaves.push({ bornAt: t, colorMix: heartFill });
+      }
+
+      const hcx = offsetX + (LAYOUT.heartOx + LAYOUT.heartW / 2) * cellW;
+      const hcy = offsetY + (LAYOUT.heartOy + LAYOUT.heartH / 2) * cellH;
+      const baseRx = (LAYOUT.heartW * cellW) * 0.46 * Math.cos(yaw * 0.75);
+      const baseRy = (LAYOUT.heartH * cellH) * 0.44;
+      const echoChars = ["+", "*", ":", "."];
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = `600 ${(fontSize * 0.92).toFixed(1)}px ui-monospace, "SF Mono", Menlo, Consolas, monospace`;
+
+      for (let i = echoWaves.length - 1; i >= 0; i--) {
+        const wave = echoWaves[i];
+        const age = t - wave.bornAt;
+        const dur = 0.88;
+        if (age >= dur) {
+          echoWaves.splice(i, 1);
+          continue;
+        }
+        const p = age / dur;
+        const sc = 0.98 + 0.56 * Math.pow(p, 0.72);
+        const alpha = Math.pow(1 - p, 1.55) * 0.58;
+        const ch = echoChars[Math.min(echoChars.length - 1, Math.floor(p * echoChars.length))];
+
+        const mix = Math.max(wave.colorMix, heartFill * 0.6);
+        const [pr, pg, pb] = sampleRedPink(0.55 + 0.35 * p);
+        const r = Math.round(175 + (pr - 175) * mix);
+        const g = Math.round(178 + (pg - 178) * mix);
+        const b = Math.round(190 + (pb - 190) * mix);
+
+        ctx.fillStyle = `rgba(${r},${g},${b},${alpha.toFixed(3)})`;
+        for (let j = 0; j < ECHO_POINTS.length; j++) {
+          if (p > 0.55 && (j & 1) === 1) continue;
+          const pt = ECHO_POINTS[j];
+          const x = hcx + pt.px * baseRx * sc;
+          const y = hcy - pt.py * baseRy * sc + cellH * 0.35;
+          ctx.fillText(ch, x, y);
+        }
+      }
+    }
+
+    function drawOrbitLayer(t, orbitAlpha, frontLayer) {
+      if (orbitAlpha <= 0.01) return;
+
+      const hcx = offsetX + (LAYOUT.heartOx + LAYOUT.heartW / 2) * cellW;
+      const hcy = offsetY + (LAYOUT.heartOy + LAYOUT.heartH / 2) * cellH;
+      const radX = LAYOUT.heartW * cellW * 0.58;
+      const radY = LAYOUT.heartH * cellH * 0.25;
+      const tilt = -0.34;
+      const cosT = Math.cos(tilt);
+      const sinT = Math.sin(tilt);
+
+      ctx.save();
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      for (const node of ORBIT_NODES) {
+        const theta = t * 1.05 + node.baseAngle;
+        const z = Math.sin(theta);
+        if ((frontLayer && z < 0) || (!frontLayer && z >= 0)) continue;
+
+        const ex = Math.cos(theta) * radX;
+        const ey = z * radY;
+        const rx = hcx + ex * cosT - ey * sinT;
+        const ry = hcy + ex * sinT + ey * cosT;
+
+        const depthNorm = (z + 1) * 0.5;
+        const size = fontSize * node.scaleMul * (0.78 + 0.52 * depthNorm);
+        const alpha = orbitAlpha * (0.24 + 0.72 * depthNorm);
+        const [r, g, b] = sampleRedPink(node.colorU);
+
+        ctx.shadowBlur = 0;
+        for (let step = 1; step <= 2; step++) {
+          const tt = theta - step * 0.14;
+          const tz = Math.sin(tt);
+          const tex = Math.cos(tt) * radX;
+          const tey = tz * radY;
+          const tx = hcx + tex * cosT - tey * sinT;
+          const ty = hcy + tex * sinT + tey * cosT;
+          ctx.font = `500 ${(size * 0.68).toFixed(1)}px ui-monospace, "SF Mono", Menlo, Consolas, monospace`;
+          ctx.fillStyle = `rgba(${r},${g},${b},${(alpha * (0.36 / step)).toFixed(3)})`;
+          ctx.fillText("·", tx, ty);
+        }
+
+        ctx.font = `700 ${size.toFixed(1)}px ui-monospace, "SF Mono", Menlo, Consolas, monospace`;
+        if (frontLayer) {
+          ctx.shadowColor = `rgba(${r},${g},${b},${(0.7 * alpha).toFixed(3)})`;
+          ctx.shadowBlur = 8;
+        } else {
+          ctx.shadowBlur = 0;
+        }
+        ctx.fillStyle = `rgba(${Math.min(255, r + 25)},${Math.min(255, g + 25)},${Math.min(255, b + 25)},${alpha.toFixed(3)})`;
+        ctx.fillText(node.ch, rx, ry);
+      }
+
+      ctx.restore();
+    }
+
+    function addTextToCells(cells, t, textFill) {
       const sparkAll = new Set();
       const sceneW = Math.max(1, LAYOUT.sceneW - 1);
       const minR = LAYOUT.textMinRow;
       const spanR = Math.max(1, LAYOUT.textMaxRow - minR);
       const fillBand = 0.30;
       const shadeMax = TEXT_SHADE_CHARS.length - 1;
+      const maxDist = Math.hypot(LAYOUT.sceneW * 0.5, LAYOUT.sceneH * 0.5 * ASPECT_COMP);
 
       for (const { anim, startT } of wordEntries) {
         const { visible, spark, hidden } = evaluateTimeline(anim, t - startT);
@@ -725,9 +1368,21 @@
           const yNorm = 1.0 - (row - minR) / spanR;
           const xNorm = col / sceneW;
 
+          const vx = col - LAYOUT.heartCenterCol;
+          const vy = (row - LAYOUT.heartCenterRow) * ASPECT_COMP;
+          const dist = Math.hypot(vx, vy) || 1;
+          const distNorm = Math.min(1, dist / maxDist);
+
+          const delayedBeat = heartbeat(t - distNorm * 0.24);
+          const wavePulse = delayedBeat.glow;
+
+          const nudge = wavePulse * cellW * 1.45;
+          const ox = (vx / dist) * nudge;
+          const oy = (vy / dist) * nudge;
+
           const shimmerWave = 0.5 + 0.5 * Math.sin(t * 2.2 + xNorm * 4.0 - yNorm * 2.4);
-          const ch = TEXT_SHADE_CHARS[Math.floor(Math.min(1, 0.35 + 0.65 * shimmerWave + beatGlow) * shadeMax)];
-          const gv = Math.round(Math.min(1, 0.52 + 0.30 * shimmerWave + beatGlow * 0.4) * 230);
+          const ch = TEXT_SHADE_CHARS[Math.floor(Math.min(1, 0.35 + 0.65 * shimmerWave + wavePulse * 1.5) * shadeMax)];
+          const gv = Math.round(Math.min(1, 0.50 + 0.30 * shimmerWave + wavePulse * 1.2) * 235);
 
           let localMix = 0;
           if (textFill >= 1) {
@@ -740,47 +1395,38 @@
           if (localMix > 0) {
             const gradU = Math.max(0, Math.min(1, 0.18 + 0.52 * yNorm + 0.30 * (shimmerWave * 2 - 1)));
             const [br, bg, bb] = sampleRedPink(gradU);
-            const lum = Math.min(1, 0.72 + 0.28 * shimmerWave + beatGlow);
-            r = Math.round(gv + (Math.min(255, br * lum) - gv) * localMix);
-            g = Math.round(gv + (Math.min(255, bg * lum) - gv) * localMix);
-            b = Math.round(gv + (Math.min(255, bb * lum) - gv) * localMix);
+            const lum = Math.min(1, 0.70 + 0.26 * shimmerWave + wavePulse * 1.35);
+            const boost = Math.min(0.45, wavePulse * 2.2);
+            const cr = Math.min(255, br * lum * (1 - boost) + 255 * boost);
+            const cg = Math.min(255, bg * lum * (1 - boost) + 230 * boost);
+            const cb = Math.min(255, bb * lum * (1 - boost) + 240 * boost);
+
+            r = Math.round(gv + (cr - gv) * localMix);
+            g = Math.round(gv + (cg - gv) * localMix);
+            b = Math.round(gv + (cb - gv) * localMix);
           }
 
-          cells.set(k, { ch, r, g, b });
+          cells.set(k, { ch, r, g, b, ox, oy });
           if (spark.has(k)) sparkAll.add(k);
         }
       }
       return sparkAll;
     }
 
-    function drawScene(cells, visible, spark, hidden, glowAlpha) {
-      ctx.fillStyle = "#050508";
-      ctx.fillRect(0, 0, viewW, viewH);
-
-      if (glowAlpha > 0.01 && viewW > 0 && viewH > 0) {
-        const hcx = offsetX + (LAYOUT.heartOx + LAYOUT.heartW / 2) * cellW;
-        const hcy = offsetY + (LAYOUT.heartOy + LAYOUT.heartH / 2) * cellH;
-        const rad = Math.max(LAYOUT.heartW * cellW, LAYOUT.heartH * cellH) * 0.75;
-        if (rad > 0) {
-          const grad = ctx.createRadialGradient(hcx, hcy, rad * 0.05, hcx, hcy, rad);
-          grad.addColorStop(0, `rgba(235, 38, 86, ${(0.22 * glowAlpha).toFixed(3)})`);
-          grad.addColorStop(1, "rgba(5, 5, 8, 0)");
-          ctx.fillStyle = grad;
-          ctx.fillRect(0, 0, viewW, viewH);
-        }
-      }
-
+    function drawForegroundCells(cells, visible, spark, hidden) {
       const regularFont = `600 ${fontSize}px ui-monospace, "SF Mono", Menlo, Consolas, monospace`;
       const boldFont = `800 ${fontSize}px ui-monospace, "SF Mono", Menlo, Consolas, monospace`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
+      ctx.shadowBlur = 0;
 
       for (const [k, cell] of cells.entries()) {
         if (hidden && hidden.has(k)) continue;
         if (visible && !visible.has(k)) continue;
 
-        const x = offsetX + (colOf(k) + 0.5) * cellW;
-        const y = offsetY + (rowOf(k) + 0.5) * cellH;
+        const phys = physicsOffsets.get(k);
+        const x = offsetX + (colOf(k) + 0.5) * cellW + (cell.ox || 0) + (phys ? phys.dx : 0);
+        const y = offsetY + (rowOf(k) + 0.5) * cellH + (cell.oy || 0) + (phys ? phys.dy : 0);
 
         if (spark && spark.has(k)) {
           ctx.font = boldFont;
@@ -793,7 +1439,19 @@
       }
     }
 
-    // Мягкий тактильный отклик на первых 4 ударах сердца в Telegram
+    function drawBackdropGlow(glowAlpha) {
+      if (glowAlpha <= 0.01 || viewW <= 0 || viewH <= 0) return;
+      const hcx = offsetX + (LAYOUT.heartOx + LAYOUT.heartW / 2) * cellW;
+      const hcy = offsetY + (LAYOUT.heartOy + LAYOUT.heartH / 2) * cellH;
+      const rad = Math.max(LAYOUT.heartW * cellW, LAYOUT.heartH * cellH) * 0.78;
+      if (rad <= 0) return;
+      const grad = ctx.createRadialGradient(hcx, hcy, rad * 0.05, hcx, hcy, rad);
+      grad.addColorStop(0, `rgba(235, 38, 86, ${(0.22 * glowAlpha).toFixed(3)})`);
+      grad.addColorStop(1, "rgba(5, 5, 8, 0)");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, viewW, viewH);
+    }
+
     let lastHapticCycle = -1;
     let lastHapticStep = 0;
 
@@ -813,17 +1471,31 @@
       }
     }
 
-    // Таймлайн основной анимации после скрытия экрана 404
     const glitchEnd = CANVAS_GLITCH_SEC;
     const loadStart = glitchEnd + POST_GLITCH_PAUSE;
     const loadEnd = loadStart + LOAD_DURATION + LOAD_HOLD;
     const birthStart = loadEnd + PRE_BIRTH_PAUSE;
     const birthEnd = birthStart + heartBirthAnim.totalDur + 0.2;
     let appStart = null;
+    let prevNow = null;
 
     function frame(now) {
-      if (appStart === null) appStart = now;
+      if (appStart === null) {
+        appStart = now;
+        prevNow = now;
+      }
+      const dt = Math.min(0.05, Math.max(0.001, (now - prevNow) / 1000));
+      prevNow = now;
       const elapsed = (now - appStart) / 1000;
+
+      // Плавное нарастание громкости после запуска трека
+      if (musicPlaying && !userMuted && musicFadeStart !== null && MUSIC_FADE_IN_SEC > 0) {
+        const frac = Math.min(1, (now - musicFadeStart) / (MUSIC_FADE_IN_SEC * 1000));
+        try {
+          bgMusic.volume = Math.max(0.01, Math.min(1, frac * MUSIC_VOLUME));
+        } catch (_) {}
+        if (frac >= 1) musicFadeStart = null;
+      }
 
       if (elapsed < glitchEnd) {
         drawGlitchTransition(elapsed / CANVAS_GLITCH_SEC);
@@ -831,24 +1503,48 @@
         ctx.fillStyle = "#050508";
         ctx.fillRect(0, 0, viewW, viewH);
       } else if (elapsed < loadEnd) {
-        drawLoading(Math.min(1, (elapsed - loadStart) / LOAD_DURATION));
+        drawLoading(Math.min(1, (elapsed - loadStart) / LOAD_DURATION), elapsed);
       } else if (elapsed < birthStart) {
         ctx.fillStyle = "#050508";
         ctx.fillRect(0, 0, viewW, viewH);
       } else if (elapsed < birthEnd) {
-        const st = evaluateTimeline(heartBirthAnim, elapsed - birthStart);
-        drawScene(initialGrayHeart, st.visible, st.spark, st.hidden, 0);
+        ctx.fillStyle = "#050508";
+        ctx.fillRect(0, 0, viewW, viewH);
+        const birthElapsed = elapsed - birthStart;
+        updateAndDrawBgAtmosphere(dt, birthElapsed, 0, Math.min(1, birthElapsed / 2.0));
+        const st = evaluateTimeline(heartBirthAnim, birthElapsed);
+        drawForegroundCells(initialGrayHeart, st.visible, st.spark, st.hidden);
       } else {
+        allowPhysics = true;
+        if (!musicTriggered) {
+          startBeatMusic();
+        }
+
         const t = elapsed - birthEnd;
         const { scale, glow, phase } = heartbeat(t);
         triggerHeartbeatHaptic(t, phase);
 
         const heartFill = t < heartColorStart ? 0 : Math.min(1, (t - heartColorStart) / COLOR_FILL_SEC);
         const textFill = t < textColorStart ? 0 : Math.min(1, (t - textColorStart) / TEXT_FILL_SEC);
+        const orbitAlpha = t < orbitFadeStart ? 0 : Math.min(1, (t - orbitFadeStart) / 1.4);
 
-        const cells = computeHeartCells(t, scale, glow, heartFill);
-        const textSparks = addTextToCells(cells, t, glow, textFill);
-        drawScene(cells, null, textSparks, null, heartFill * (0.75 + glow * 2.2));
+        const swayRamp = Math.min(1, t / 2.2);
+        const yaw = 0.33 * swayRamp * Math.sin(t * 0.85);
+
+        const cells = computeHeartCells(t, scale, glow, heartFill, yaw);
+        const textSparks = addTextToCells(cells, t, textFill);
+        updateMagneticPhysics(cells, dt, now);
+
+        ctx.fillStyle = "#050508";
+        ctx.fillRect(0, 0, viewW, viewH);
+
+        updateAndDrawBgAtmosphere(dt, t + 10, heartFill, 1.0);
+        drawBackdropGlow(heartFill * (0.75 + glow * 2.2));
+        updateAndDrawEchoWaves(t, heartFill, yaw);
+        drawOrbitLayer(t, orbitAlpha, false);
+        drawForegroundCells(cells, null, textSparks, null);
+        drawOrbitLayer(t, orbitAlpha, true);
+        drawECG(t, heartFill);
       }
 
       requestAnimationFrame(frame);
@@ -868,6 +1564,8 @@
       started = true;
       retryBtn.disabled = true;
 
+      unlockAudioOnGesture();
+
       if (tg && tg.HapticFeedback) {
         tg.HapticFeedback.impactOccurred("rigid");
       }
@@ -875,7 +1573,6 @@
       errorScreen.classList.add("glitching");
       document.title = "Heart 2.0";
 
-      // Короткий сбой текста на экране 404 (~0.28 сек)
       const scrambleInterval = setInterval(() => {
         errCodeEl.textContent = Math.random() < 0.5 ? "4#4" : scrambleText(3);
         errTitleEl.textContent = scrambleText(14);
