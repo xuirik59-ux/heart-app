@@ -1,0 +1,695 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Heart 2.0</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #050508;
+      -webkit-user-select: none;
+      user-select: none;
+      touch-action: none;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="canvas"></canvas>
+
+  <script>
+    // Инициализация Telegram Mini App
+    const tg = window.Telegram && window.Telegram.WebApp;
+    if (tg) {
+      tg.ready();
+      tg.expand();
+      try {
+        tg.setHeaderColor("#050508");
+        tg.setBackgroundColor("#050508");
+      } catch (_) {}
+    }
+
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d");
+
+    // Основные настройки таймингов
+    const LOAD_DURATION = 2.6;
+    const LOAD_HOLD = 0.35;
+    const PRE_BIRTH_PAUSE = 0.15;
+    const BIRTH_SPREAD_SEC = 7.0;  // разрастание после первых делений (всего ~8.5 сек)
+    const HEARTBEAT_PERIOD = 1.15; // период двойного удара
+    const GRAY_PULSES = 2;         // пульсации в сером цвете
+    const COLOR_FILL_SEC = 1.8;    // заливка сердца градиентом
+    const TEXT_DELAY_SEC = 0.4;    // пауза перед I LOVE YOU
+    const WORD_GAP_SEC = 0.18;     // пауза между словами
+    const TEXT_FILL_SEC = 1.2;     // заливка текста градиентом
+
+    const SHADE_CHARS = ".,:-=+*#%@";
+    const TEXT_SHADE_CHARS = "+*#%@";
+    const SPINNER = ["|", "/", "-", "\\"];
+
+    // Палитра от глубокого красного к мягко-розовым оттенкам
+    const RED_PINK_STOPS = [
+      [175, 10, 28],
+      [225, 22, 48],
+      [245, 72, 112],
+      [255, 148, 182],
+      [255, 200, 220],
+    ];
+
+    const FONT = {
+      I: ["###", " # ", " # ", " # ", "###"],
+      L: ["#  ", "#  ", "#  ", "#  ", "###"],
+      O: ["###", "# #", "# #", "# #", "###"],
+      V: ["# #", "# #", "# #", "# #", " # "],
+      E: ["###", "#  ", "## ", "#  ", "###"],
+      Y: ["# #", "# #", " # ", " # ", " # "],
+      U: ["# #", "# #", "# #", "# #", "###"],
+    };
+
+    function makeWordArt(word) {
+      const rows = FONT[word[0]].length;
+      const out = [];
+      for (let r = 0; r < rows; r++) {
+        out.push(word.split("").map((ch) => FONT[ch][r]).join(" "));
+      }
+      return out;
+    }
+
+    const I_ART = makeWordArt("I");
+    const LOVE_ART = makeWordArt("LOVE");
+    const YOU_ART = makeWordArt("YOU");
+
+    // Геометрия сцены: I сверху, LOVE слева, сердце в центре, YOU справа
+    const HEART_W = 38;
+    const HEART_H = 20;
+    const H_GAP = 2;
+    const V_GAP = 1;
+    const ASPECT_COMP = 1.85;
+
+    const LOVE_W = LOVE_ART[0].length; // 15
+    const YOU_W = YOU_ART[0].length;   // 11
+    const I_W = I_ART[0].length;       // 3
+    const I_H = I_ART.length;          // 5
+
+    const HEART_OX = LOVE_W + H_GAP;   // 17
+    const HEART_OY = I_H + V_GAP;      // 6
+    const SIDE_OY = HEART_OY + Math.floor((HEART_H - 5) / 2);
+
+    const LAYOUT = {
+      sceneW: HEART_OX + HEART_W + H_GAP + YOU_W, // 68
+      sceneH: HEART_OY + HEART_H,                 // 26
+      heartOx: HEART_OX,
+      heartOy: HEART_OY,
+      heartW: HEART_W,
+      heartH: HEART_H,
+      iOx: HEART_OX + Math.floor((HEART_W - I_W) / 2),
+      iOy: 0,
+      loveOx: 0,
+      loveOy: SIDE_OY,
+      youOx: HEART_OX + HEART_W + H_GAP,
+      youOy: SIDE_OY,
+      textMinRow: 0,
+      textMaxRow: SIDE_OY + 4,
+    };
+
+    const keyOf = (r, c) => (r << 10) | c;
+    const rowOf = (k) => k >> 10;
+    const colOf = (k) => k & 1023;
+
+    function sampleRedPink(u) {
+      const clamped = Math.max(0, Math.min(1, u));
+      const scaled = clamped * (RED_PINK_STOPS.length - 1);
+      const idx = Math.floor(scaled);
+      if (idx >= RED_PINK_STOPS.length - 1) return RED_PINK_STOPS[RED_PINK_STOPS.length - 1];
+      const f = scaled - idx;
+      const a = RED_PINK_STOPS[idx];
+      const b = RED_PINK_STOPS[idx + 1];
+      return [
+        Math.round(a[0] + (b[0] - a[0]) * f),
+        Math.round(a[1] + (b[1] - a[1]) * f),
+        Math.round(a[2] + (b[2] - a[2]) * f),
+      ];
+    }
+
+    function heartbeat(t) {
+      const phase = (t % HEARTBEAT_PERIOD) / HEARTBEAT_PERIOD;
+      const lub = 0.11 * Math.exp(-Math.pow((phase - 0.16) / 0.055, 2));
+      const dub = 0.075 * Math.exp(-Math.pow((phase - 0.35) / 0.060, 2));
+      const pulse = lub + dub;
+      return { scale: 0.87 + pulse, glow: pulse * 0.9, phase };
+    }
+
+    function computeHeartCells(t, scale, beatGlow, fillProgress) {
+      const w = LAYOUT.heartW;
+      const h = LAYOUT.heartH;
+      const ox = LAYOUT.heartOx;
+      const oy = LAYOUT.heartOy;
+
+      const cx = (w - 1) / 2;
+      const cy = (h - 1) / 2;
+      const ry = h / 2.55;
+      const rx = ry * ASPECT_COMP;
+
+      let lx = -0.50 + 0.30 * Math.sin(t * 1.5);
+      let ly = 0.55 + 0.15 * Math.cos(t * 1.1);
+      let lz = 0.66;
+      const lLen = Math.hypot(lx, ly, lz);
+      lx /= lLen; ly /= lLen; lz /= lLen;
+
+      let hx = lx, hy = ly, hz = lz + 1.0;
+      const hLen = Math.hypot(hx, hy, hz);
+      hx /= hLen; hy /= hLen; hz /= hLen;
+
+      const shadeMax = SHADE_CHARS.length - 1;
+      const fillBand = 0.28;
+      const cells = new Map();
+
+      for (let row = 0; row < h; row++) {
+        const y = ((cy - row) / ry + 0.12) / scale;
+        const y2 = y * y;
+        const y3 = y2 * y;
+        const yNorm = Math.max(0, Math.min(1, (y + 1.0) / 2.25));
+
+        let localMix = 0;
+        if (fillProgress >= 1) {
+          localMix = 1;
+        } else if (fillProgress > 0) {
+          localMix = Math.max(0, Math.min(1, (fillProgress * (1 + fillBand) - yNorm) / fillBand));
+        }
+
+        for (let col = 0; col < w; col++) {
+          const x = (col - cx) / (rx * scale);
+          const x2 = x * x;
+          const u = x2 + y2 - 1.0;
+          const f = u * u * u - x2 * y3;
+
+          if (f < 0) {
+            const d = -f;
+            const u2 = u * u;
+            const fx = 6 * x * u2 - 2 * x * y3;
+            const fy = 6 * y * u2 - 3 * x2 * y2;
+
+            let nx = 0.35 * fx;
+            let ny = 0.35 * fy;
+            let nz = Math.pow(d, 0.65);
+            const nLen = Math.hypot(nx, ny, nz) || 1;
+            nx /= nLen; ny /= nLen; nz /= nLen;
+
+            const diff = Math.max(0, nx * lx + ny * ly + nz * lz);
+            const spec = Math.pow(Math.max(0, nx * hx + ny * hy + nz * hz), 7);
+            const lum = Math.min(1, 0.22 + 0.68 * diff + 0.45 * spec + beatGlow);
+
+            const ch = SHADE_CHARS[Math.floor(lum * shadeMax)];
+            const gv = Math.round(Math.min(1, 0.22 + 0.66 * lum) * 230);
+
+            let r = gv, g = gv, b = gv;
+            if (localMix > 0) {
+              const shimmer = 0.28 * Math.sin(t * 2.1 + x * 1.15 - y * 1.35 + nz * 0.55);
+              const gradU = Math.max(0, Math.min(1, 0.14 + 0.56 * yNorm + shimmer));
+              const [br, bg, bb] = sampleRedPink(gradU);
+
+              const shade = Math.min(1, 0.28 + 0.72 * lum);
+              const k = Math.min(0.65, spec * 0.6);
+              const cr = br * shade * (1 - k) + 255 * k;
+              const cg = bg * shade * (1 - k) + 224 * k;
+              const cb = bb * shade * (1 - k) + 236 * k;
+
+              r = Math.round(gv + (cr - gv) * localMix);
+              g = Math.round(gv + (cg - gv) * localMix);
+              b = Math.round(gv + (cb - gv) * localMix);
+            }
+
+            cells.set(keyOf(oy + row, ox + col), { ch, r, g, b });
+          }
+        }
+      }
+      return cells;
+    }
+
+    function buildBranchingWaves(keysIter, centerR, centerC) {
+      const cellSet = new Set(keysIter);
+      if (cellSet.size === 0) return [];
+
+      const dist2 = (k) => {
+        const dr = (rowOf(k) - centerR) * 2.0;
+        const dc = colOf(k) - centerC;
+        return dr * dr + dc * dc;
+      };
+
+      let start = null;
+      let bestD = Infinity;
+      for (const k of cellSet) {
+        const d = dist2(k);
+        if (d < bestD) { bestD = d; start = k; }
+      }
+
+      const leftOffsets = [[-1, -1], [1, -1], [0, -1], [-1, 0], [1, 0], [-1, 1], [1, 1], [0, 1]];
+      const rightOffsets = [[-1, 1], [1, 1], [0, 1], [-1, 0], [1, 0], [-1, -1], [1, -1], [0, -1]];
+      const centerOffsets = [[0, -1], [0, 1], [-1, 0], [1, 0], [-1, -1], [-1, 1], [1, -1], [1, 1]];
+      const bridgeOffsets = [[0, -2], [0, 2], [-1, -2], [1, -2], [-1, 2], [1, 2]];
+
+      const visited = new Set([start]);
+      const waves = [[start]];
+      let frontier = [start];
+      let quota = 2;
+
+      while (visited.size < cellSet.size) {
+        const newWave = [];
+
+        for (const k of frontier) {
+          const r = rowOf(k);
+          const c = colOf(k);
+          const offsets = c < centerC - 0.1 ? leftOffsets : c > centerC + 0.1 ? rightOffsets : centerOffsets;
+          let spawned = 0;
+
+          for (const [dr, dc] of offsets) {
+            const nr = r + dr, nc = c + dc;
+            if (nr < 0 || nc < 0) continue;
+            const nxt = keyOf(nr, nc);
+            if (cellSet.has(nxt) && !visited.has(nxt)) {
+              visited.add(nxt);
+              newWave.push(nxt);
+              spawned++;
+              if (spawned === 2 || newWave.length >= quota) break;
+            }
+          }
+          if (newWave.length >= quota) break;
+        }
+
+        while (newWave.length < quota && visited.size < cellSet.size) {
+          const candidates = new Set();
+          for (const k of visited) {
+            const r = rowOf(k), c = colOf(k);
+            for (const [dr, dc] of centerOffsets) {
+              const nr = r + dr, nc = c + dc;
+              if (nr < 0 || nc < 0) continue;
+              const nxt = keyOf(nr, nc);
+              if (cellSet.has(nxt) && !visited.has(nxt)) candidates.add(nxt);
+            }
+          }
+          if (candidates.size === 0) {
+            for (const k of visited) {
+              const r = rowOf(k), c = colOf(k);
+              for (const [dr, dc] of bridgeOffsets) {
+                const nr = r + dr, nc = c + dc;
+                if (nr < 0 || nc < 0) continue;
+                const nxt = keyOf(nr, nc);
+                if (cellSet.has(nxt) && !visited.has(nxt)) candidates.add(nxt);
+              }
+            }
+          }
+          if (candidates.size === 0) {
+            for (const k of cellSet) {
+              if (!visited.has(k)) candidates.add(k);
+            }
+          }
+
+          const ordered = Array.from(candidates).sort((a, b) => dist2(a) - dist2(b));
+          for (const nxt of ordered) {
+            if (newWave.length >= quota) break;
+            visited.add(nxt);
+            newWave.push(nxt);
+          }
+        }
+
+        waves.push(newWave);
+        frontier = newWave;
+        quota *= 2;
+      }
+
+      return waves;
+    }
+
+    function buildBirthTimeline(keysIter, centerR, centerC, spreadDur, stepPause, easePow) {
+      const waves = buildBranchingWaves(keysIter, centerR, centerC);
+      if (waves.length === 0) {
+        return { steps: [], baseVisible: new Set(), remaining: [], discreteDur: 0, spreadDur: 0, totalDur: 0, allKeys: new Set() };
+      }
+
+      const steps = [];
+      let curT = 0;
+      let revealed = new Set(waves[0]);
+      const first = new Set(waves[0]);
+
+      // 1 символ моргает 3 раза по 45–65 мс
+      for (let i = 0; i < 3; i++) {
+        curT += 0.065;
+        steps.push({ endT: curT, visible: new Set(revealed), spark: new Set(first), hidden: new Set() });
+        curT += 0.045;
+        steps.push({ endT: curT, visible: new Set(revealed), spark: new Set(), hidden: new Set(first) });
+      }
+      curT += stepPause;
+      steps.push({ endT: curT, visible: new Set(revealed), spark: new Set(), hidden: new Set() });
+
+      // Первые наглядные деления: +2, +4, +8
+      for (let w = 1; w < Math.min(4, waves.length); w++) {
+        const wSet = new Set(waves[w]);
+        revealed = new Set([...revealed, ...wSet]);
+
+        curT += 0.065;
+        steps.push({ endT: curT, visible: new Set(revealed), spark: new Set(wSet), hidden: new Set() });
+        curT += 0.045;
+        steps.push({ endT: curT, visible: new Set(revealed), spark: new Set(), hidden: new Set(wSet) });
+        curT += 0.065;
+        steps.push({ endT: curT, visible: new Set(revealed), spark: new Set(wSet), hidden: new Set() });
+        curT += stepPause;
+        steps.push({ endT: curT, visible: new Set(revealed), spark: new Set(), hidden: new Set() });
+      }
+
+      const remaining = [];
+      for (let w = 4; w < waves.length; w++) {
+        for (const k of waves[w]) remaining.push(k);
+      }
+
+      const actualSpread = remaining.length > 0 ? spreadDur : 0;
+      return {
+        steps,
+        baseVisible: new Set(revealed),
+        remaining,
+        discreteDur: curT,
+        spreadDur: actualSpread,
+        totalDur: curT + actualSpread,
+        easePow,
+        allKeys: new Set(keysIter),
+      };
+    }
+
+    function evaluateTimeline(anim, elapsed) {
+      if (elapsed < 0 || anim.allKeys.size === 0) {
+        return { visible: new Set(), spark: new Set(), hidden: new Set() };
+      }
+
+      for (const s of anim.steps) {
+        if (elapsed < s.endT) return s;
+      }
+
+      if (anim.remaining.length === 0) {
+        return { visible: anim.allKeys, spark: new Set(), hidden: new Set() };
+      }
+
+      const spreadT = elapsed - anim.discreteDur;
+      if (spreadT >= anim.spreadDur) {
+        return { visible: anim.allKeys, spark: new Set(), hidden: new Set() };
+      }
+
+      const p = Math.min(1, spreadT / anim.spreadDur);
+      const targetIdx = Math.round(Math.pow(p, anim.easePow) * anim.remaining.length);
+
+      const prevP = Math.max(0, (spreadT - 0.085) / anim.spreadDur);
+      const prevIdx = Math.round(Math.pow(prevP, anim.easePow) * anim.remaining.length);
+
+      const visible = new Set(anim.baseVisible);
+      for (let i = 0; i < targetIdx; i++) visible.add(anim.remaining[i]);
+
+      const spark = new Set();
+      for (let i = prevIdx; i < targetIdx; i++) spark.add(anim.remaining[i]);
+
+      return { visible, spark, hidden: new Set() };
+    }
+
+    function buildWordObject(art, ox, oy, spreadDur) {
+      const keys = [];
+      for (let r = 0; r < art.length; r++) {
+        for (let c = 0; c < art[r].length; c++) {
+          if (art[r][c] !== " ") keys.push(keyOf(oy + r, ox + c));
+        }
+      }
+      const rs = keys.map(rowOf);
+      const cs = keys.map(colOf);
+      const centerR = (Math.min(...rs) + Math.max(...rs)) / 2;
+      const centerC = (Math.min(...cs) + Math.max(...cs)) / 2;
+      return buildBirthTimeline(keys, centerR, centerC, spreadDur, 0.11, 1.25);
+    }
+
+    // Предрасчет серого сердца и расписания появления всех элементов
+    const baseBeat = heartbeat(0);
+    const initialGrayHeart = computeHeartCells(0, baseBeat.scale, baseBeat.glow, 0);
+    const heartBirthAnim = buildBirthTimeline(
+      initialGrayHeart.keys(),
+      LAYOUT.heartOy + (LAYOUT.heartH - 1) / 2,
+      LAYOUT.heartOx + (LAYOUT.heartW - 1) / 2,
+      BIRTH_SPREAD_SEC,
+      0.14,
+      1.35
+    );
+
+    const iAnim = buildWordObject(I_ART, LAYOUT.iOx, LAYOUT.iOy, 0.25);
+    const loveAnim = buildWordObject(LOVE_ART, LAYOUT.loveOx, LAYOUT.loveOy, 1.1);
+    const youAnim = buildWordObject(YOU_ART, LAYOUT.youOx, LAYOUT.youOy, 0.9);
+
+    const heartColorStart = HEARTBEAT_PERIOD * GRAY_PULSES;
+    const heartColorDone = heartColorStart + COLOR_FILL_SEC;
+
+    const iStart = heartColorDone + TEXT_DELAY_SEC;
+    const loveStart = iStart + iAnim.totalDur + WORD_GAP_SEC;
+    const youStart = loveStart + loveAnim.totalDur + WORD_GAP_SEC;
+    const textColorStart = youStart + youAnim.totalDur + 0.35;
+
+    const wordEntries = [
+      { anim: iAnim, startT: iStart },
+      { anim: loveAnim, startT: loveStart },
+      { anim: youAnim, startT: youStart },
+    ];
+
+    // Управление размерами canvas под любой экран и Retina DPR
+    let viewW = 0, viewH = 0, cellW = 0, cellH = 0, fontSize = 10, offsetX = 0, offsetY = 0;
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 3);
+      viewW = window.innerWidth;
+      viewH = window.innerHeight;
+      canvas.width = Math.round(viewW * dpr);
+      canvas.height = Math.round(viewH * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      const padX = Math.max(10, viewW * 0.04);
+      const padY = Math.max(16, viewH * 0.05);
+      const maxCellW = (viewW - padX * 2) / LAYOUT.sceneW;
+      const maxCellH = (viewH - padY * 2) / LAYOUT.sceneH;
+
+      cellW = Math.min(maxCellW, maxCellH / ASPECT_COMP);
+      cellH = cellW * ASPECT_COMP;
+      fontSize = cellW / 0.60;
+
+      offsetX = (viewW - LAYOUT.sceneW * cellW) / 2;
+      offsetY = (viewH - LAYOUT.sceneH * cellH) / 2;
+    }
+
+    window.addEventListener("resize", resize);
+    resize();
+
+    function drawLoading(progress) {
+      ctx.fillStyle = "#050508";
+      ctx.fillRect(0, 0, viewW, viewH);
+
+      const pct = Math.min(100, Math.floor(progress * 100));
+      const t = pct * 0.08;
+      const dots = ".".repeat(Math.floor(pct / 6) % 4);
+      const spin = SPINNER[Math.floor(pct / 3) % SPINNER.length];
+      const title = `${spin} Heart 2.0 Loading${dots.padEnd(3, " ")}`;
+
+      const uiSize = Math.max(12, Math.min(22, viewW / 24));
+      const charStep = uiSize * 0.62;
+      ctx.font = `700 ${uiSize}px ui-monospace, "SF Mono", Menlo, Consolas, monospace`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      const titleY = viewH / 2 - uiSize * 1.1;
+      const titleStartX = viewW / 2 - ((title.length - 1) * charStep) / 2;
+      for (let i = 0; i < title.length; i++) {
+        const u = 0.5 + 0.5 * Math.sin(t + i * 0.22);
+        const [r, g, b] = sampleRedPink(u);
+        ctx.fillStyle = `rgb(${r},${g},${b})`;
+        ctx.fillText(title[i], titleStartX + i * charStep, titleY);
+      }
+
+      // Прогресс-бар с красно-розовым градиентом
+      const barCells = Math.max(16, Math.min(26, Math.floor((viewW * 0.65) / charStep)));
+      const filled = Math.floor((barCells * pct) / 100);
+      const pctText = ` ${String(pct).padStart(3, " ")}%`;
+      const totalChars = barCells + 2 + pctText.length;
+      const barY = viewH / 2 + uiSize * 1.1;
+      const barStartX = viewW / 2 - ((totalChars - 1) * charStep) / 2;
+
+      ctx.fillStyle = "rgb(85,85,100)";
+      ctx.fillText("[", barStartX, barY);
+
+      for (let i = 0; i < barCells; i++) {
+        const x = barStartX + (i + 1) * charStep;
+        if (i < filled) {
+          const [r, g, b] = sampleRedPink(i / Math.max(1, barCells - 1));
+          ctx.fillStyle = `rgb(${r},${g},${b})`;
+          ctx.fillText("█", x, barY);
+        } else {
+          ctx.fillStyle = "rgb(60,60,74)";
+          ctx.fillText("░", x, barY);
+        }
+      }
+
+      ctx.fillStyle = "rgb(85,85,100)";
+      ctx.fillText("]", barStartX + (barCells + 1) * charStep, barY);
+
+      const [pr, pg, pb] = sampleRedPink(0.65 + 0.35 * Math.sin(t));
+      ctx.fillStyle = `rgb(${pr},${pg},${pb})`;
+      for (let i = 0; i < pctText.length; i++) {
+        ctx.fillText(pctText[i], barStartX + (barCells + 2 + i) * charStep, barY);
+      }
+    }
+
+    function addTextToCells(cells, t, beatGlow, textFill) {
+      const sparkAll = new Set();
+      const sceneW = Math.max(1, LAYOUT.sceneW - 1);
+      const minR = LAYOUT.textMinRow;
+      const spanR = Math.max(1, LAYOUT.textMaxRow - minR);
+      const fillBand = 0.30;
+      const shadeMax = TEXT_SHADE_CHARS.length - 1;
+
+      for (const { anim, startT } of wordEntries) {
+        const { visible, spark, hidden } = evaluateTimeline(anim, t - startT);
+        if (visible.size === 0) continue;
+
+        for (const k of visible) {
+          if (hidden.has(k)) continue;
+          const row = rowOf(k);
+          const col = colOf(k);
+          const yNorm = 1.0 - (row - minR) / spanR;
+          const xNorm = col / sceneW;
+
+          const shimmerWave = 0.5 + 0.5 * Math.sin(t * 2.2 + xNorm * 4.0 - yNorm * 2.4);
+          const ch = TEXT_SHADE_CHARS[Math.floor(Math.min(1, 0.35 + 0.65 * shimmerWave + beatGlow) * shadeMax)];
+          const gv = Math.round(Math.min(1, 0.52 + 0.30 * shimmerWave + beatGlow * 0.4) * 230);
+
+          let localMix = 0;
+          if (textFill >= 1) {
+            localMix = 1;
+          } else if (textFill > 0) {
+            localMix = Math.max(0, Math.min(1, (textFill * (1 + fillBand) - yNorm) / fillBand));
+          }
+
+          let r = gv, g = gv, b = gv;
+          if (localMix > 0) {
+            const gradU = Math.max(0, Math.min(1, 0.18 + 0.52 * yNorm + 0.30 * (shimmerWave * 2 - 1)));
+            const [br, bg, bb] = sampleRedPink(gradU);
+            const lum = Math.min(1, 0.72 + 0.28 * shimmerWave + beatGlow);
+            r = Math.round(gv + (Math.min(255, br * lum) - gv) * localMix);
+            g = Math.round(gv + (Math.min(255, bg * lum) - gv) * localMix);
+            b = Math.round(gv + (Math.min(255, bb * lum) - gv) * localMix);
+          }
+
+          cells.set(k, { ch, r, g, b });
+          if (spark.has(k)) sparkAll.add(k);
+        }
+      }
+      return sparkAll;
+    }
+
+    function drawScene(cells, visible, spark, hidden, glowAlpha) {
+      ctx.fillStyle = "#050508";
+      ctx.fillRect(0, 0, viewW, viewH);
+
+      // Мягкое свечение позади сердца после окрашивания
+      if (glowAlpha > 0.01) {
+        const hcx = offsetX + (LAYOUT.heartOx + LAYOUT.heartW / 2) * cellW;
+        const hcy = offsetY + (LAYOUT.heartOy + LAYOUT.heartH / 2) * cellH;
+        const rad = Math.max(LAYOUT.heartW * cellW, LAYOUT.heartH * cellH) * 0.75;
+        const grad = ctx.createRadialGradient(hcx, hcy, rad * 0.05, hcx, hcy, rad);
+        grad.addColorStop(0, `rgba(235, 38, 86, ${(0.22 * glowAlpha).toFixed(3)})`);
+        grad.addColorStop(1, "rgba(5, 5, 8, 0)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, viewW, viewH);
+      }
+
+      const regularFont = `600 ${fontSize}px ui-monospace, "SF Mono", Menlo, Consolas, monospace`;
+      const boldFont = `800 ${fontSize}px ui-monospace, "SF Mono", Menlo, Consolas, monospace`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      for (const [k, cell] of cells.entries()) {
+        if (hidden && hidden.has(k)) continue;
+        if (visible && !visible.has(k)) continue;
+
+        const x = offsetX + (colOf(k) + 0.5) * cellW;
+        const y = offsetY + (rowOf(k) + 0.5) * cellH;
+
+        if (spark && spark.has(k)) {
+          ctx.font = boldFont;
+          ctx.fillStyle = "rgb(235,235,242)";
+        } else {
+          ctx.font = regularFont;
+          ctx.fillStyle = `rgb(${cell.r},${cell.g},${cell.b})`;
+        }
+        ctx.fillText(cell.ch, x, y);
+      }
+    }
+
+    // Мягкий тактильный отклик (вибрация) на первых 4 ударах сердца в Telegram
+    let lastHapticCycle = -1;
+    let lastHapticStep = 0;
+
+    function triggerHeartbeatHaptic(t, phase) {
+      if (!tg || !tg.HapticFeedback || t > HEARTBEAT_PERIOD * 4.2) return;
+      const cycle = Math.floor(t / HEARTBEAT_PERIOD);
+      if (cycle !== lastHapticCycle) {
+        lastHapticCycle = cycle;
+        lastHapticStep = 0;
+      }
+      if (lastHapticStep === 0 && phase >= 0.14) {
+        lastHapticStep = 1;
+        tg.HapticFeedback.impactOccurred("medium");
+      } else if (lastHapticStep === 1 && phase >= 0.33) {
+        lastHapticStep = 2;
+        tg.HapticFeedback.impactOccurred("light");
+      }
+    }
+
+    // Главный цикл анимации
+    const loadEnd = LOAD_DURATION + LOAD_HOLD;
+    const birthStart = loadEnd + PRE_BIRTH_PAUSE;
+    const birthEnd = birthStart + heartBirthAnim.totalDur + 0.2;
+    const appStart = performance.now();
+
+    function frame(now) {
+      const elapsed = (now - appStart) / 1000;
+
+      if (elapsed < loadEnd) {
+        drawLoading(Math.min(1, elapsed / LOAD_DURATION));
+      } else if (elapsed < birthStart) {
+        ctx.fillStyle = "#050508";
+        ctx.fillRect(0, 0, viewW, viewH);
+      } else if (elapsed < birthEnd) {
+        const st = evaluateTimeline(heartBirthAnim, elapsed - birthStart);
+        drawScene(initialGrayHeart, st.visible, st.spark, st.hidden, 0);
+      } else {
+        const t = elapsed - birthEnd;
+        const { scale, glow, phase } = heartbeat(t);
+        triggerHeartbeatHaptic(t, phase);
+
+        const heartFill = t < heartColorStart ? 0 : Math.min(1, (t - heartColorStart) / COLOR_FILL_SEC);
+        const textFill = t < textColorStart ? 0 : Math.min(1, (t - textColorStart) / TEXT_FILL_SEC);
+
+        const cells = computeHeartCells(t, scale, glow, heartFill);
+        const textSparks = addTextToCells(cells, t, glow, textFill);
+        drawScene(cells, null, textSparks, null, heartFill * (0.75 + glow * 2.2));
+      }
+
+      requestAnimationFrame(frame);
+    }
+
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>
