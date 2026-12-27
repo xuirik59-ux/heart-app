@@ -100,18 +100,18 @@
     const V_GAP = 1;
     const ASPECT_COMP = 1.85;
 
-    const LOVE_W = LOVE_ART[0].length; // 15
-    const YOU_W = YOU_ART[0].length;   // 11
-    const I_W = I_ART[0].length;       // 3
-    const I_H = I_ART.length;          // 5
+    const LOVE_W = LOVE_ART[0].length;
+    const YOU_W = YOU_ART[0].length;
+    const I_W = I_ART[0].length;
+    const I_H = I_ART.length;
 
-    const HEART_OX = LOVE_W + H_GAP;   // 17
-    const HEART_OY = I_H + V_GAP;      // 6
+    const HEART_OX = LOVE_W + H_GAP;
+    const HEART_OY = I_H + V_GAP;
     const SIDE_OY = HEART_OY + Math.floor((HEART_H - 5) / 2);
 
     const LAYOUT = {
-      sceneW: HEART_OX + HEART_W + H_GAP + YOU_W, // 68
-      sceneH: HEART_OY + HEART_H,                 // 26
+      sceneW: HEART_OX + HEART_W + H_GAP + YOU_W,
+      sceneH: HEART_OY + HEART_H,
       heartOx: HEART_OX,
       heartOy: HEART_OY,
       heartW: HEART_W,
@@ -240,8 +240,8 @@
       return cells;
     }
 
-    function buildBranchingWaves(keysIter, centerR, centerC) {
-      const cellSet = new Set(keysIter);
+    function buildBranchingWaves(keysList, centerR, centerC) {
+      const cellSet = new Set(keysList);
       if (cellSet.size === 0) return [];
 
       const dist2 = (k) => {
@@ -335,7 +335,9 @@
     }
 
     function buildBirthTimeline(keysIter, centerR, centerC, spreadDur, stepPause, easePow) {
-      const waves = buildBranchingWaves(keysIter, centerR, centerC);
+      // Преобразуем итератор в массив один раз, чтобы не терять координаты
+      const keyList = Array.from(keysIter);
+      const waves = buildBranchingWaves(keyList, centerR, centerC);
       if (waves.length === 0) {
         return { steps: [], baseVisible: new Set(), remaining: [], discreteDur: 0, spreadDur: 0, totalDur: 0, allKeys: new Set() };
       }
@@ -384,7 +386,7 @@
         spreadDur: actualSpread,
         totalDur: curT + actualSpread,
         easePow,
-        allKeys: new Set(keysIter),
+        allKeys: new Set(keyList),
       };
     }
 
@@ -490,6 +492,9 @@
     }
 
     window.addEventListener("resize", resize);
+    if (tg && tg.onEvent) {
+      tg.onEvent("viewportChanged", resize);
+    }
     resize();
 
     function drawLoading(progress) {
@@ -517,7 +522,6 @@
         ctx.fillText(title[i], titleStartX + i * charStep, titleY);
       }
 
-      // Прогресс-бар с красно-розовым градиентом
       const barCells = Math.max(16, Math.min(26, Math.floor((viewW * 0.65) / charStep)));
       const filled = Math.floor((barCells * pct) / 100);
       const pctText = ` ${String(pct).padStart(3, " ")}%`;
@@ -601,16 +605,17 @@
       ctx.fillStyle = "#050508";
       ctx.fillRect(0, 0, viewW, viewH);
 
-      // Мягкое свечение позади сердца после окрашивания
-      if (glowAlpha > 0.01) {
+      if (glowAlpha > 0.01 && viewW > 0 && viewH > 0) {
         const hcx = offsetX + (LAYOUT.heartOx + LAYOUT.heartW / 2) * cellW;
         const hcy = offsetY + (LAYOUT.heartOy + LAYOUT.heartH / 2) * cellH;
         const rad = Math.max(LAYOUT.heartW * cellW, LAYOUT.heartH * cellH) * 0.75;
-        const grad = ctx.createRadialGradient(hcx, hcy, rad * 0.05, hcx, hcy, rad);
-        grad.addColorStop(0, `rgba(235, 38, 86, ${(0.22 * glowAlpha).toFixed(3)})`);
-        grad.addColorStop(1, "rgba(5, 5, 8, 0)");
-        ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, viewW, viewH);
+        if (rad > 0) {
+          const grad = ctx.createRadialGradient(hcx, hcy, rad * 0.05, hcx, hcy, rad);
+          grad.addColorStop(0, `rgba(235, 38, 86, ${(0.22 * glowAlpha).toFixed(3)})`);
+          grad.addColorStop(1, "rgba(5, 5, 8, 0)");
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, viewW, viewH);
+        }
       }
 
       const regularFont = `600 ${fontSize}px ui-monospace, "SF Mono", Menlo, Consolas, monospace`;
@@ -636,7 +641,7 @@
       }
     }
 
-    // Мягкий тактильный отклик (вибрация) на первых 4 ударах сердца в Telegram
+    // Мягкий тактильный отклик на первых 4 ударах сердца в Telegram
     let lastHapticCycle = -1;
     let lastHapticStep = 0;
 
@@ -656,13 +661,14 @@
       }
     }
 
-    // Главный цикл анимации
+    // Главный цикл запускается строго на первом видимом кадре
     const loadEnd = LOAD_DURATION + LOAD_HOLD;
     const birthStart = loadEnd + PRE_BIRTH_PAUSE;
     const birthEnd = birthStart + heartBirthAnim.totalDur + 0.2;
-    const appStart = performance.now();
+    let appStart = null;
 
     function frame(now) {
+      if (appStart === null) appStart = now;
       const elapsed = (now - appStart) / 1000;
 
       if (elapsed < loadEnd) {
